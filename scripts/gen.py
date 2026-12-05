@@ -26,12 +26,12 @@ USER = "Ansul-S"
 THEMES = {
     "dark": dict(panel="#0F151C", stroke="#242C36", inset="#0B1015", inset_stroke="#1E252E", dot="#222A34",
                  tile="#151C24", line="#2E3743", ink="#E6EDF3", body="#C6CFD8", muted="#9BA5B0",
-                 accent="#F5A524", head="#FFE8C2", accent_ink="#1A1206", glow_op="0.11", band_op="0.16",
+                 accent="#F5A524", head="#FFE8C2", accent_ink="#1A1206", glow_op="0.11", band_op="0.16", hl_op="0.09",
                  core="#E6EDF3", core_ink="#0D1117", ok="#3FB950", ok_ink="#0D1117", miss="#7D8590",
                  btn="#E6EDF3", btn_ink="#0D1117", btn2="#151B23", btn2_stroke="#30363D", bar="#323C48"),
     "light": dict(panel="#F6F8FA", stroke="#D8DEE4", inset="#FFFFFF", inset_stroke="#DDE3E9", dot="#E1E6EB",
                   tile="#FFFFFF", line="#C9D1D9", ink="#1F2328", body="#30363D", muted="#59636E",
-                  accent="#B45309", head="#7C3A04", accent_ink="#FFFFFF", glow_op="0.07", band_op="0.13",
+                  accent="#B45309", head="#7C3A04", accent_ink="#FFFFFF", glow_op="0.07", band_op="0.13", hl_op="0.07",
                   core="#1F2328", core_ink="#FFFFFF", ok="#1A7F37", ok_ink="#FFFFFF", miss="#8C959F",
                   btn="#1F2328", btn_ink="#FFFFFF", btn2="#FFFFFF", btn2_stroke="#D1D9E0", bar="#D0D7DE"),
 }
@@ -40,9 +40,8 @@ FACES = {("sans", 400): "Geist-400", ("sans", 500): "Geist-500", ("sans", 600): 
          ("mono", 400): "GeistMono-400", ("mono", 500): "GeistMono-500"}
 _fonts = {k: TTFont(os.path.join(FONTS, v + ".ttf")) for k, v in FACES.items()}
 
-EASE_IO = "cubic-bezier(0.65,0,0.35,1)"   # travel along a line
-EASE_OUT = "cubic-bezier(0.23,1,0.32,1)"  # a node lighting up, then fading
-RUNS = 3                                   # loops play a few times on load, then rest
+EASE_IO = "cubic-bezier(0.77,0,0.175,1)"   # moving from one place to another on screen
+EASE_OUT = "cubic-bezier(0.23,1,0.32,1)"   # arriving or leaving: starts fast, settles gently
 
 
 def width(text, fam, wt, size, track=0.0):
@@ -109,11 +108,13 @@ def icon_uri(name, theme):
 
 
 # ---------------------------------------------------------------- document
-BASE_CSS = f"""
-text{{font-kerning:normal;}}
-.cm,.fl{{opacity:0;}}
-.rg{{opacity:0;transform-box:fill-box;transform-origin:center;}}
-@media (prefers-reduced-motion: reduce){{.cm,.fl,.rg{{animation:none!important;opacity:0!important;}}}}
+# sc / sx: scale from the element's own centre / left edge. tr: transient, seen only while animating.
+BASE_CSS = """
+text{font-kerning:normal;}
+.sc{transform-box:fill-box;transform-origin:50% 50%;}
+.sx{transform-box:fill-box;transform-origin:0% 50%;}
+.tr{opacity:0;}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;}}
 """
 
 
@@ -157,7 +158,7 @@ class Doc:
             pct = max(0.0, min(100.0, t / cycle * 100))
             body += f"{pct:.2f}%{{{decl}{';animation-timing-function:' + tf if tf else ''}}}"
         self.css.append(f"@keyframes {name}{{{body}}}")
-        return f"animation:{name} {cycle}s linear {RUNS}"
+        return f"animation:{name} {cycle}s linear infinite"
 
     def faces(self):
         out = []
@@ -196,69 +197,30 @@ def glow(d, cx, cy, rx, ry, r=24):
     d.raw(f'<g clip-path="url(#{cid})"><ellipse cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}" fill="url(#{gid})"/></g>')
 
 
-def dots(d, x, y, w, h, step=22, r=1.2, fade=False, rx=0):
-    pid = d.uid("p")
-    d.defs.append(f'<pattern id="{pid}" width="{step}" height="{step}" patternUnits="userSpaceOnUse" x="{x}" y="{y}">'
-                  f'<circle cx="{step/2}" cy="{step/2}" r="{r}" fill="{{dot}}"/></pattern>')
-    mask = ""
-    if fade:
-        gid, mid = d.uid("g"), d.uid("m")
-        d.defs.append(f'<radialGradient id="{gid}" cx="0.55" cy="0.5" r="0.6"><stop offset="0.35" stop-color="#fff"/>'
-                      f'<stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>'
-                      f'<mask id="{mid}"><rect x="{x}" y="{y}" width="{w}" height="{h}" fill="url(#{gid})"/></mask>')
-        mask = f' mask="url(#{mid})"'
-    d.raw(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{rx}" fill="url(#{pid})"{mask}/>')
-
-
-def inset(d, x, y, w, h):
-    d.raw(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="16" fill="{{inset}}" stroke="{{inset_stroke}}"/>')
-    dots(d, x + 1, y + 1, w - 2, h - 2, step=20, r=1, rx=15)
-
-
-def hcurve(x1, y1, x2, y2):
-    mx = (x1 + x2) / 2
-    return f"M{x1:.1f} {y1:.1f} C{mx:.1f} {y1:.1f} {mx:.1f} {y2:.1f} {x2:.1f} {y2:.1f}"
+def dot_field(d, x, y, w, h, step=24, r=1.2):
+    """A dot grid that fades out towards its edges. Each dot carries its own opacity instead of sitting
+    under a mask, so an animation elsewhere in the image does not redraw a mask on every frame."""
+    cx, cy, rx, ry = x + w * 0.55, y + h * 0.5, w * 0.6, h * 0.6
+    out = []
+    for j in range(int(h // step)):
+        for i in range(int(w // step)):
+            px, py = x + step / 2 + i * step, y + step / 2 + j * step
+            k = min(1.0, (1 - math.hypot((px - cx) / rx, (py - cy) / ry)) / 0.65)
+            if k > 0.05:
+                out.append(f'<circle cx="{px:.0f}" cy="{py:.0f}" r="{r}" fill-opacity="{k:.2f}"/>')
+    d.raw('<g fill="{dot}">' + "".join(out) + "</g>")
 
 
 def wire(d, path, colour="line", w=1.6):
     d.raw(f'<path d="{path}" fill="none" stroke="{{{colour}}}" stroke-width="{w}" stroke-linecap="round"/>')
 
 
-def comet(d, path, t0, dur, cycle, tail=18):
-    """A light running along path: a soft tail, a bright core and a head, all ending at the same point."""
-    blur = f"{d.key}-blur"
-    if not any(blur in x for x in d.defs):
-        d.defs.append(f'<filter id="{blur}" x="-20%" y="-20%" width="140%" height="140%">'
-                      f'<feGaussianBlur stdDeviation="2.4"/></filter>')
-    for dash, colour, sw, extra in [(tail, "accent", 7, f' filter="url(#{blur})" stroke-opacity="0.45"'),
-                                    (tail, "accent", 2.2, ' stroke-opacity="0.55"'),
-                                    (tail * 0.45, "accent", 2.6, ""),
-                                    (2.2, "head", 3, "")]:
-        o0, o1 = dash, -100 - tail + dash
-        anim = d.keyframes([(0, f"stroke-dashoffset:{o0:.1f};opacity:0", None),
-                            (t0 - 0.01, f"stroke-dashoffset:{o0:.1f};opacity:0", None),
-                            (t0, f"stroke-dashoffset:{o0:.1f};opacity:1", EASE_IO),
-                            (t0 + dur, f"stroke-dashoffset:{o1:.1f};opacity:1", None),
-                            (t0 + dur + 0.01, f"stroke-dashoffset:{o1:.1f};opacity:0", None),
-                            (cycle, f"stroke-dashoffset:{o1:.1f};opacity:0", None)], cycle)
-        d.raw(f'<path d="{path}" pathLength="100" fill="none" stroke="{{{colour}}}" stroke-width="{sw}" stroke-linecap="round" '
-              f'stroke-dasharray="{dash:.1f} 400" class="cm"{extra} style="{anim}"/>')
-
-
-def flash(d, shape, t, cycle, hold=0.9):
-    """An accent outline that lights when a pulse arrives, then fades."""
-    anim = d.keyframes([(0, "opacity:0", None), (t - 0.01, "opacity:0", None), (t, "opacity:1", EASE_OUT),
-                        (t + hold, "opacity:0", None), (cycle, "opacity:0", None)], cycle)
-    d.raw(shape.replace("/>", f' class="fl" style="{anim}"/>', 1))
+def hline(d, x0, x1, y, colour="inset_stroke"):
+    d.raw(f'<line x1="{x0}" y1="{y}" x2="{x1}" y2="{y}" stroke="{{{colour}}}"/>')
 
 
 def pill(d, x, y, w, h, fill="tile", stroke="line"):
     d.raw(f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h}" rx="{h/2}" fill="{{{fill}}}" stroke="{{{stroke}}}" stroke-width="1.2"/>')
-
-
-def outline(x, y, w, h, r):
-    return (f'<rect x="{x-3:.1f}" y="{y-3:.1f}" width="{w+6:.1f}" height="{h+6:.1f}" rx="{r+3}" fill="none" '
-            f'stroke="{{accent}}" stroke-width="2"/>')
 
 
 def mark(d, kind, cx, cy, r=11):
@@ -268,10 +230,10 @@ def mark(d, kind, cx, cy, r=11):
               f'<path d="M{cx-4.6:.1f} {cy+0.2:.1f} l3.2 3.2 l6 -6.4" fill="none" stroke="{{ok_ink}}" stroke-width="2.2" '
               f'stroke-linecap="round" stroke-linejoin="round"/>')
     elif kind == "part":
-        d.raw(f'<circle cx="{cx}" cy="{cy}" r="{r-1}" fill="none" stroke="{{accent}}" stroke-width="2"/>'
+        d.raw(f'<circle cx="{cx}" cy="{cy}" r="{r-1}" fill="{{inset}}" stroke="{{accent}}" stroke-width="2"/>'
               f'<path d="M{cx} {cy-r+4} A{r-4} {r-4} 0 0 1 {cx} {cy+r-4} Z" fill="{{accent}}"/>')
     else:
-        d.raw(f'<circle cx="{cx}" cy="{cy}" r="{r-1}" fill="none" stroke="{{miss}}" stroke-width="1.8"/>'
+        d.raw(f'<circle cx="{cx}" cy="{cy}" r="{r-1}" fill="{{inset}}" stroke="{{miss}}" stroke-width="1.8"/>'
               f'<path d="M{cx-3.6:.1f} {cy-3.6:.1f} l7.2 7.2 M{cx+3.6:.1f} {cy-3.6:.1f} l-7.2 7.2" stroke="{{miss}}" '
               f'stroke-width="1.8" stroke-linecap="round"/>')
 
@@ -285,6 +247,51 @@ def para(d, x, y, text, size, maxw, fill="body", lh=1.45, wt=400, max_lines=None
     return len(lines)
 
 
+# ---------------------------------------------------------------- motion
+# Every image rests on its complete picture. An animation only hides parts of it for a moment and
+# brings them back in order, so reduced motion, and any renderer without CSS animation, shows it all.
+# Only opacity, transform and (for lines that draw themselves) stroke-dashoffset are animated, with
+# no filters or masks: an SVG inside <img> is redrawn whole on every frame, so each frame must be cheap.
+POP0, POP1 = "opacity:0;transform:scale(0.86)", "opacity:1;transform:scale(1)"
+
+
+def appear(d, cycle, t_in, t_out, hidden="opacity:0", shown="opacity:1", din=0.3, dout=0.35):
+    """Hidden until t_in, eases in, stays until t_out, eases out, hidden until the cycle ends."""
+    return d.keyframes([(0, hidden, None), (t_in, hidden, EASE_OUT), (t_in + din, shown, None),
+                        (t_out, shown, EASE_OUT), (t_out + dout, hidden, None), (cycle, hidden, None)], cycle)
+
+
+def draw_on(d, cycle, t0, t1, t_out, ease=EASE_IO, dout=0.4):
+    """A line that draws itself from start to end between t0 and t1, then fades at t_out.
+    Use with pathLength="1" and stroke-dasharray="1 2"."""
+    off = "stroke-dashoffset:1.05"   # just past the start, so a round cap leaves no dot behind
+    return d.keyframes([(0, off + ";opacity:1", None), (t0, off + ";opacity:1", ease),
+                        (t1, "stroke-dashoffset:0;opacity:1", None), (t_out, "stroke-dashoffset:0;opacity:1", EASE_OUT),
+                        (t_out + dout, "stroke-dashoffset:0;opacity:0", None),
+                        (t_out + dout + 0.01, off + ";opacity:0", None), (cycle, off + ";opacity:0", None)], cycle)
+
+
+def glide(d, cycle, x, w, h, ys, starts, t_end):
+    """A soft highlight that settles on each row in turn: fades in on the first, glides down, fades after the last."""
+    ty = lambda i: f"transform:translateY({ys[i] - ys[0]:.1f}px)"
+    f = [(0, "opacity:0;" + ty(0), None), (starts[0], "opacity:0;" + ty(0), EASE_OUT),
+         (starts[0] + 0.3, "opacity:1;" + ty(0), None)]
+    for i in range(1, len(ys)):
+        f += [(starts[i], "opacity:1;" + ty(i - 1), EASE_IO), (starts[i] + 0.42, "opacity:1;" + ty(i), None)]
+    n = len(ys) - 1
+    f += [(t_end, "opacity:1;" + ty(n), EASE_OUT), (t_end + 0.4, "opacity:0;" + ty(n), None), (cycle, "opacity:0;" + ty(n), None)]
+    d.raw(f'<rect x="{x:.1f}" y="{ys[0] - h/2:.1f}" width="{w:.1f}" height="{h}" rx="10" fill="{{accent}}" '
+          f'fill-opacity="{{hl_op}}" class="tr" style="{d.keyframes(f, cycle)}"/>')
+
+
+def sweep(d, cycle, dx, t0, t1, fade=0.3):
+    """Style for a cursor that fades in, crosses dx at constant speed between t0 and t1, then fades."""
+    tx = lambda v: f"transform:translateX({v:.1f}px)"
+    return d.keyframes([(0, "opacity:0;" + tx(0), None), (t0 - fade, "opacity:0;" + tx(0), EASE_OUT),
+                        (t0, "opacity:1;" + tx(0), None), (t1, "opacity:1;" + tx(dx), EASE_OUT),
+                        (t1 + fade + 0.1, "opacity:0;" + tx(dx), None), (cycle, "opacity:0;" + tx(dx), None)], cycle)
+
+
 # ---------------------------------------------------------------- header
 def header():
     W, H = 1200, 360
@@ -292,45 +299,44 @@ def header():
                         "Open to Applied AI / ML roles.")
     panel(d)
     glow(d, 1000, 30, 560, 330)
-    dots(d, 640, 1, 559, H - 2, step=24, r=1.2, fade=True)
+    dot_field(d, 640, 1, 559, H - 2)
     P = 72
-    # availability pill, its dot breathing a few times on load
+    # availability pill, its dot breathing
     label = "Open to Applied AI / ML roles"
     pw = width(label, "sans", 500, 19) + 58
     pill(d, P, 60, pw, 42, fill="panel", stroke="stroke")
-    ring = d.keyframes([(0, "opacity:0.55;transform:scale(1)", EASE_OUT), (1.6, "opacity:0;transform:scale(2.6)", None),
-                        (2.4, "opacity:0;transform:scale(2.6)", None)], 2.4)
-    d.raw(f'<circle cx="{P+22}" cy="81" r="5" fill="{{ok}}" class="rg" style="{ring}"/>')
+    ring = d.keyframes([(0, "opacity:0.5;transform:scale(1)", EASE_OUT), (1.8, "opacity:0;transform:scale(2.6)", None),
+                        (2.8, "opacity:0;transform:scale(2.6)", None)], 2.8)
+    d.raw(f'<circle cx="{P+22}" cy="81" r="5" fill="{{ok}}" class="tr sc" style="{ring}"/>')
     d.raw(f'<circle cx="{P+22}" cy="81" r="5" fill="{{ok}}"/>')
     d.text(P + 38, 87.5, label, "sans", 500, 19, "body")
     d.text(P - 4, 196, "Ansul Suryawanshi", "sans", 600, 78, "ink", -2.8)
     d.text(P, 248, "Applied AI / ML engineer", "sans", 500, 30, "ink", -0.5)
     d.text(P, 294, "I build retrieval systems and measure whether they work.", "sans", 400, 24, "body", -0.1)
 
-    # motif: a query fans out into a corpus and three documents come back ranked
-    cycle = 4.8
+    # motif: a query reaches into a corpus and three documents come back ranked, one after another
+    C = 7.5
     qx, qy = 780, 180
     tw, th, cs, rs = 52, 36, 70, 54
     gx, gy = 1124 - 3 * cs - tw + 26, qy - (4 * rs + th) / 2
     docs = [(gx + c * cs, gy + r * rs) for r in range(5) for c in range(4)]
     hits = {1: 1, 6: 2, 13: 3}  # index into docs -> rank
-    paths = {}
-    for i, (x, y) in enumerate(docs):
-        if i in hits:
-            paths[i] = f"M{qx+24} {qy} C{qx+90} {qy} {x-70} {y+th/2} {x-1} {y+th/2}"
-            wire(d, paths[i], "line", 1.5)
-    for i, (x, y) in enumerate(docs):
-        if i in hits:
-            d.raw(f'<rect x="{x}" y="{y}" width="{tw}" height="{th}" rx="9" fill="{{accent}}"/>')
-            d.text(x + tw / 2, y + 24.5, str(hits[i]), "sans", 600, 18, "accent_ink", anchor="middle")
-        else:
-            d.raw(f'<rect x="{x}" y="{y}" width="{tw}" height="{th}" rx="9" fill="{{tile}}" stroke="{{line}}" stroke-width="1.2"/>'
-                  f'<path d="M{x+12} {y+14} h28 M{x+12} {y+22} h18" stroke="{{line}}" stroke-width="2.4" stroke-linecap="round"/>')
+    paths = {i: f"M{qx+24} {qy} C{qx+90} {qy} {x-70} {y+th/2} {x-1} {y+th/2}" for i, (x, y) in enumerate(docs) if i in hits}
+    for p in paths.values():
+        wire(d, p, "line", 1.5)
+    for x, y in docs:
+        d.raw(f'<rect x="{x}" y="{y}" width="{tw}" height="{th}" rx="9" fill="{{tile}}" stroke="{{line}}" stroke-width="1.2"/>'
+              f'<path d="M{x+12} {y+14} h28 M{x+12} {y+22} h18" stroke="{{line}}" stroke-width="2.4" stroke-linecap="round"/>')
+    reset = C - 1.1
     for i, rank in hits.items():
         x, y = docs[i]
-        t0 = 0.35 + (rank - 1) * 0.3
-        comet(d, paths[i], t0, 1.05, cycle)
-        flash(d, outline(x, y, tw, th, 9), t0 + 1.0, cycle)
+        t = 0.5 + (rank - 1) * 0.35
+        d.raw(f'<path d="{paths[i]}" pathLength="1" stroke-dasharray="1 2" fill="none" stroke="{{accent}}" stroke-width="2" '
+              f'stroke-linecap="round" class="tr" style="{draw_on(d, C, t, t + 0.6, t + 0.95)}"/>')
+        d.raw(f'<g class="sc" style="{appear(d, C, t + 0.52, reset, POP0, POP1, din=0.32, dout=0.4)}">'
+              f'<rect x="{x}" y="{y}" width="{tw}" height="{th}" rx="9" fill="{{accent}}"/>')
+        d.text(x + tw / 2, y + 24.5, str(rank), "sans", 600, 18, "accent_ink", anchor="middle")
+        d.raw("</g>")
     d.raw(f'<circle cx="{qx}" cy="{qy}" r="24" fill="{{tile}}" stroke="{{accent}}" stroke-width="1.8"/>'
           f'<circle cx="{qx-2.5}" cy="{qy-2.5}" r="6.5" fill="none" stroke="{{accent}}" stroke-width="2"/>'
           f'<line x1="{qx+2.5}" y1="{qy+2.5}" x2="{qx+7.5}" y2="{qy+7.5}" stroke="{{accent}}" stroke-width="2" stroke-linecap="round"/>')
@@ -376,79 +382,90 @@ def buttons():
 
 
 # ---------------------------------------------------------------- project cards
-CW, CH, CP = 1200, 404, 56
-IX, IY, IW, IH = 612, 24, 564, 356     # the diagram's inset panel
-RELAY = 12.0                            # the four cards take turns: each owns 3 s of a 12 s cycle
+# One 48 px margin all round. The text column sits left; the visual's panel sits right, the same 48 px
+# from the top, right and bottom edges. Each visual loops its own short story, then rests on the full picture.
+CW, CH, CP = 1200, 420, 48
+VX, VY, VW, VH, VP = 600, 48, 552, 324, 28
 
 
-def diagram_daedalus(d, t):
-    """Sources in, each answer graded claim by claim, every key point marked."""
-    cy = IY + IH / 2
-    ys = [cy - 100, cy, cy + 100]
-    srcs = ["PDF", "Notebook", "arXiv"]          # the README's "PDFs, Jupyter notebooks and arXiv papers"
-    sw = max(width(s, "sans", 500, 19) for s in srcs) + 40
-    sx = IX + 32
-    outs = [("ok", "Covered"), ("part", "Partly covered"), ("miss", "Missing")]
-    ow = max(width(o[1], "sans", 500, 19) for o in outs) + 62
-    ox = IX + IW - 32 - ow
-    core = ["Grade", "claims"]                    # two lines, so the source labels fit at full size
-    kw, kh = max(width(c, "sans", 600, 20) for c in core) + 48, 84
-    kx = (sx + sw + ox) / 2 - kw / 2
-    for y in ys:
-        wire(d, hcurve(sx + sw, y, kx, cy))
-        wire(d, hcurve(kx + kw, cy, ox, y))
-    for y, label in zip(ys, srcs):
-        pill(d, sx, y - 24, sw, 48)
-        d.text(sx + sw / 2, y + 6.5, label, "sans", 500, 19, "body", anchor="middle")
-    d.raw(f'<rect x="{kx:.1f}" y="{cy-kh/2}" width="{kw:.1f}" height="{kh}" rx="18" fill="{{core}}"/>')
-    d.text(kx + kw / 2, cy - 5, core[0], "sans", 600, 20, "core_ink", anchor="middle")
-    d.text(kx + kw / 2, cy + 19, core[1], "sans", 600, 20, "core_ink", anchor="middle")
-    for y, (kind, label) in zip(ys, outs):
-        pill(d, ox, y - 24, ow, 48)
-        mark(d, kind, ox + 24, y)
-        d.text(ox + 44, y + 6.5, label, "sans", 500, 19, "body")
-    for i, y in enumerate(ys):
-        comet(d, hcurve(sx + sw, y, kx, cy), t + 0.1 + i * 0.12, 0.85, RELAY, tail=24)
-    flash(d, outline(kx, cy - kh / 2, kw, kh, 18), t + 1.0, RELAY)
-    for i, y in enumerate(ys):
-        a = t + 1.05 + i * 0.28
-        comet(d, hcurve(kx + kw, cy, ox, y), a, 0.8, RELAY, tail=24)
-        flash(d, outline(ox, y - 24, ow, 48, 24), a + 0.78, RELAY)
+def visual_frame(d):
+    d.raw(f'<rect x="{VX+0.5}" y="{VY+0.5}" width="{VW-1}" height="{VH-1}" rx="18" fill="{{inset}}" stroke="{{inset_stroke}}"/>')
 
 
-def diagram_tk(d, t):
-    """Three landmark cases through hybrid search; each one's patent comes back first."""
-    cy = IY + IH / 2
-    ys = [cy - 100, cy, cy + 100]
-    cases = ["Turmeric", "Neem", "Basmati"]
-    lw = max(width(c, "sans", 500, 19) for c in cases) + 56
-    lx = IX + 32
-    res = "Ranked first"
-    rw = width(res, "sans", 500, 19) + 78
-    rx = IX + IW - 32 - rw
-    core = "Hybrid search"
-    kw = width(core, "sans", 600, 20) + 48
-    kx = (lx + lw + rx) / 2 - kw / 2
-    for y in ys:
-        wire(d, hcurve(lx + lw, y, kx, cy))
-        wire(d, hcurve(kx + kw, cy, rx, y))
-    for y, c in zip(ys, cases):
-        pill(d, lx, y - 24, lw, 48)
-        d.raw(f'<circle cx="{lx+24}" cy="{y}" r="5" fill="{{ok}}"/>')
-        d.text(lx + 40, y + 6.5, c, "sans", 500, 19, "body")
-    d.raw(f'<rect x="{kx:.1f}" y="{cy-32}" width="{kw:.1f}" height="64" rx="16" fill="{{core}}"/>')
-    d.text(kx + kw / 2, cy + 7, core, "sans", 600, 20, "core_ink", anchor="middle")
-    for y in ys:
-        pill(d, rx, y - 24, rw, 48)
-        d.raw(f'<rect x="{rx+8}" y="{y-16}" width="44" height="32" rx="16" fill="{{accent}}"/>')
-        d.text(rx + 30, y + 6, "#1", "sans", 600, 17, "accent_ink", anchor="middle")
-        d.text(rx + 64, y + 6.5, res, "sans", 500, 19, "body")
-    for i, y in enumerate(ys):
-        a = t + 0.1 + i * 0.3
-        comet(d, hcurve(lx + lw, y, kx, cy), a, 0.8, RELAY, tail=24)
-        comet(d, hcurve(kx + kw, cy, rx, y), a + 0.85, 0.8, RELAY, tail=24)
-        flash(d, outline(rx, y - 24, rw, 48, 24), a + 1.62, RELAY)
-    flash(d, outline(kx, cy - 32, kw, 64, 16), t + 0.9, RELAY, hold=1.2)
+def visual_daedalus(d):
+    """A graded answer: each key point is checked against the answer in turn, then marked."""
+    C = 8.0
+    x0, x1 = VX + VP, VX + VW - VP
+    d.text(x0, VY + 40, "From “Attention Is All You Need”", "sans", 400, 16, "muted")
+    d.text(x0, VY + 72, "Why does attention scale its dot products?", "sans", 600, 19, "ink")
+    hline(d, x0, x1, VY + 96)
+    rows = [("ok", "Dot products grow with key dimension", "Covered", "ok"),
+            ("part", "Large scores saturate the softmax", "Partly covered", "accent"),
+            ("miss", "Scaling keeps the variance near 1", "Missing", "muted")]
+    ys = [VY + 132 + i * 52 for i in range(3)]
+    starts = [0.6 + i * 1.1 for i in range(3)]
+    reset = C - 0.8
+    glide(d, C, x0 - 12, x1 - x0 + 24, 44, ys, starts, starts[-1] + 1.2)
+    for (kind, point, verdict, colour), y, s in zip(rows, ys, starts):
+        tx, tw = x0 + 36, width(point, "sans", 500, 18)
+        if tx + tw + 24 > x1 - width(verdict, "sans", 500, 17):
+            raise SystemExit(f"daedalus: {point!r} runs into its verdict")
+        d.raw(f'<circle cx="{x0+11}" cy="{y}" r="10" fill="none" stroke="{{line}}" stroke-width="1.5" stroke-dasharray="2.5 3.2"/>')
+        d.raw(f'<g class="sc" style="{appear(d, C, s + 0.9, reset, POP0, POP1)}">')
+        mark(d, kind, x0 + 11, y)
+        d.raw("</g>")
+        d.text(tx, y + 6, point, "sans", 500, 18, "body")
+        read = d.keyframes([(0, "opacity:1;transform:scaleX(0)", None), (s + 0.35, "opacity:1;transform:scaleX(0)", EASE_IO),
+                            (s + 0.9, "opacity:1;transform:scaleX(1)", None), (s + 1.05, "opacity:1;transform:scaleX(1)", EASE_OUT),
+                            (s + 1.4, "opacity:0;transform:scaleX(1)", None), (C, "opacity:0;transform:scaleX(1)", None)], C)
+        d.raw(f'<rect x="{tx}" y="{y+13}" width="{tw:.1f}" height="2" rx="1" fill="{{accent}}" class="tr sx" style="{read}"/>')
+        d.text(x1, y + 6, verdict, "sans", 500, 17, colour, anchor="end", extra=f' style="{appear(d, C, s + 0.95, reset)}"')
+    d.text(x0, VY + VH - VP, "Each key point cites its passage: §3.2.1", "sans", 400, 16, "muted")
+
+
+def visual_tk(d):
+    """The landmark evaluation as a results table: each case is searched, ranked, then scored."""
+    C = 8.5
+    x0, x1 = VX + VP, VX + VW - VP
+    xr = x0 + 236
+    for x, s, a in [(x0, "Landmark case", "start"), (xr, "Rank", "start"), (x1, "Risk", "end")]:
+        d.text(x, VY + 40, s, "sans", 500, 16, "muted", anchor=a)
+    hline(d, x0, x1, VY + 58)
+    rows = [("Turmeric for wounds", True), ("Neem as antifungal", True), ("Basmati rice", True), ("3 benign controls", False)]
+    ys = [VY + 90, VY + 138, VY + 186, VY + 240]
+    hline(d, x0, x1, VY + 213)
+    starts = [0.6 + i * 0.95 for i in range(4)]
+    reset = C - 0.8
+    glide(d, C, x0 - 12, x1 - x0 + 24, 44, ys, starts, starts[-1] + 1.1)
+    for (case, hit), y, s in zip(rows, ys, starts):
+        d.text(x0, y + 6, case, "sans", 500, 18, "body" if hit else "muted")
+        # searching the corpus: a short bar fills, then the rank lands where it was
+        d.raw(f'<g class="tr" style="{appear(d, C, s + 0.05, s + 0.6, din=0.15, dout=0.2)}">'
+              f'<rect x="{xr}" y="{y-2}" width="64" height="4" rx="2" fill="{{line}}"/>')
+        fill = d.keyframes([(0, "transform:scaleX(0)", None), (s + 0.1, "transform:scaleX(0)", EASE_IO),
+                            (s + 0.58, "transform:scaleX(1)", None), (C, "transform:scaleX(1)", None)], C)
+        d.raw(f'<rect x="{xr}" y="{y-2}" width="64" height="4" rx="2" fill="{{accent}}" class="sx" style="{fill}"/></g>')
+        pop = appear(d, C, s + 0.6, reset, POP0, POP1)
+        if hit:
+            d.raw(f'<g class="sc" style="{pop}"><rect x="{xr}" y="{y-15}" width="48" height="30" rx="15" fill="{{accent}}"/>')
+            d.text(xr + 24, y + 5.5, "#1", "sans", 600, 16, "accent_ink", anchor="middle")
+            d.raw("</g>")
+        else:
+            d.text(xr + 24, y + 6, "—", "sans", 500, 18, "muted", anchor="middle", extra=f' class="sc" style="{pop}"')
+        word = "CRITICAL" if hit else "MINIMAL"
+        ww = width(word, "sans", 600, 15, 0.8)
+        bw = ww + (28 if hit else 44)
+        d.raw(f'<g class="sc" style="{appear(d, C, s + 0.78, reset, POP0, POP1)}">')
+        if hit:
+            d.raw(f'<rect x="{x1-bw:.1f}" y="{y-15}" width="{bw:.1f}" height="30" rx="15" fill="{{accent}}" fill-opacity="{{band_op}}" '
+                  f'stroke="{{accent}}" stroke-width="1.2"/>')
+            d.text(x1 - bw / 2, y + 5.5, word, "sans", 600, 15, "head", 0.8, anchor="middle")
+        else:
+            pill(d, x1 - bw, y - 15, bw, 30)
+            d.raw(f'<circle cx="{x1-bw+17:.1f}" cy="{y}" r="4.5" fill="{{ok}}"/>')
+            d.text(x1 - bw + 30, y + 5.5, word, "sans", 600, 15, "body", 0.8)
+        d.raw("</g>")
+    d.text(x0, VY + VH - VP, "Ranked among 16,292 US patents by hybrid search", "sans", 400, 16, "muted")
 
 
 def sun_elevation(lat, hour, decl=0.0):
@@ -456,32 +473,32 @@ def sun_elevation(lat, hour, decl=0.0):
     return math.degrees(math.asin(math.sin(la) * math.sin(de) + math.cos(la) * math.cos(de) * math.cos(ha)))
 
 
-def diagram_wayfinders(d, t):
-    """The Sun's height over one equinox day: Arizona crosses the lunar band, the High Arctic stays in it."""
-    x0, x1 = IX + 76, IX + IW - 56          # room for the centred "24:00" inside the inset
-    y0, y1 = IY + 74, IY + IH - 60
+def visual_wayfinders(d):
+    """The Sun's height over one equinox day. A cursor plays the day: Arizona crosses the lunar band in
+    minutes, the High Arctic stays in it for hours."""
+    C = 9.0
+    x0, x1 = VX + 72, VX + VW - 52
+    y0, y1 = VY + 70, VY + VH - 58
     lo, hi = -14.0, 26.0
     X = lambda h: x0 + (x1 - x0) * h / 24
     Y = lambda e: y1 - (y1 - y0) * (e - lo) / (hi - lo)
+    AZ, ARC, band = 35.7, 79.0, 6.9
     cid = d.uid("c")
-    d.defs.append(f'<clipPath id="{cid}"><rect x="{x0-4}" y="{y0}" width="{x1-x0+8}" height="{y1-y0}"/></clipPath>')
-    band = 6.9
+    d.defs.append(f'<clipPath id="{cid}"><rect x="{x0-8}" y="{y0}" width="{x1-x0+16}" height="{y1-y0}"/></clipPath>')
     d.raw(f'<rect x="{x0}" y="{Y(band):.1f}" width="{x1-x0}" height="{Y(0)-Y(band):.1f}" fill="{{accent}}" fill-opacity="{{band_op}}"/>')
     d.raw(f'<line x1="{x0}" y1="{Y(0):.1f}" x2="{x1}" y2="{Y(0):.1f}" stroke="{{muted}}" stroke-width="1.2" stroke-dasharray="2 5"/>')
-    d.text(x0 - 12, Y(0) + 6, "0°", "sans", 500, 18, "muted", anchor="end")
-    d.text(x0 - 12, Y(band) + 2, "6.9°", "sans", 500, 18, "muted", anchor="end")
+    d.text(x0 - 12, Y(0) + 6, "0°", "sans", 500, 17, "muted", anchor="end")
+    d.text(x0 - 12, Y(band) + 2, "6.9°", "sans", 500, 17, "muted", anchor="end")
     for h, lab in [(0, "00:00"), (6, "06:00"), (12, "12:00"), (18, "18:00"), (24, "24:00")]:
-        d.text(X(h), y1 + 34, lab, "sans", 400, 18, "muted", anchor="middle")
-        d.raw(f'<line x1="{X(h):.1f}" y1="{y1}" x2="{X(h):.1f}" y2="{y1+8}" stroke="{{line}}" stroke-width="1.2"/>')
-    # legend
-    lx, ly = IX + 32, IY + 42
-    d.raw(f'<rect x="{lx}" y="{ly-14}" width="20" height="14" rx="3" fill="{{accent}}" fill-opacity="{{band_op}}" stroke="{{accent}}" stroke-width="1"/>')
-    d.text(lx + 30, ly, "Sun as low as at Mons Mouton", "sans", 500, 18, "body")
+        d.text(X(h), y1 + 32, lab, "sans", 400, 17, "muted", anchor="middle")
+        d.raw(f'<line x1="{X(h):.1f}" y1="{y1}" x2="{X(h):.1f}" y2="{y1+7}" stroke="{{line}}" stroke-width="1.2"/>')
+    lx, ly = VX + VP, VY + 40
+    d.raw(f'<rect x="{lx}" y="{ly-13}" width="20" height="14" rx="3" fill="{{accent}}" fill-opacity="{{band_op}}" stroke="{{accent}}" stroke-width="1"/>')
+    d.text(lx + 30, ly, "Sun as low as at Mons Mouton", "sans", 500, 17, "body")
 
     def curve(lat, a=0.0, b=24.0, step=0.05):
-        n = int(round((b - a) / step))
-        pts = [(X(a + i * step), Y(sun_elevation(lat, a + i * step))) for i in range(n + 1)]
-        return "M" + " L".join(f"{p:.1f} {q:.1f}" for p, q in pts)
+        n = max(1, int(round((b - a) / step)))
+        return "M" + " L".join(f"{X(a + i*(b-a)/n):.1f} {Y(sun_elevation(lat, a + i*(b-a)/n)):.1f}" for i in range(n + 1))
 
     def in_band(lat):
         """Stretches of the day with the Sun between 0 and 6.9 degrees, as (start, end) hours."""
@@ -496,146 +513,182 @@ def diagram_wayfinders(d, t):
             prev = ok
         return segs
 
-    AZ, ARC = 35.7, 79.0
+    T0, T1 = 0.7, 5.9                       # the day plays in 5.2 s
+    at = lambda h: T0 + (T1 - T0) * h / 24
+    reset = C - 0.9
     d.raw(f'<g clip-path="url(#{cid})">')
     d.raw(f'<path d="{curve(AZ)}" fill="none" stroke="{{muted}}" stroke-width="2" stroke-opacity="0.8"/>')
     d.raw(f'<path d="{curve(ARC)}" fill="none" stroke="{{ink}}" stroke-width="2.2"/>')
     for lat in (AZ, ARC):
         for a, b in in_band(lat):
-            d.raw(f'<path d="{curve(lat, a, b, 0.02)}" fill="none" stroke="{{accent}}" stroke-width="4.5" stroke-linecap="round"/>')
-    d.raw("</g>")
-    # labels in the clear space the curves leave: Arizona left of its rising flank, the High Arctic over its
-    # noon peak and between Arizona's two flanks. Each line keeps a 14 px gap from the nearest Arizona flank.
+            d.raw(f'<path d="{curve(lat, a, b, 0.02)}" pathLength="1" stroke-dasharray="1 2" fill="none" stroke="{{accent}}" '
+                  f'stroke-width="4.5" stroke-linecap="round" style="{draw_on(d, C, at(a), at(b), reset, ease=None)}"/>')
+    # the cursor: a hairline for the hour, and a marker riding each curve
+    def ride(lat):
+        f = []
+        for i in range(0, 24 * 4 + 1):
+            h = i / 4
+            f.append((at(h), f"transform:translateY({Y(sun_elevation(lat, h)):.1f}px)", None))
+        return d.keyframes([(0, f[0][1], None)] + f + [(C, f[-1][1], None)], C)
+
+    def glow_in_band(lat):
+        f = [(0, "opacity:0", None)]
+        for a, b in in_band(lat):
+            f += [(at(a), "opacity:0", EASE_OUT), (at(a) + 0.12, "opacity:1", None),
+                  (at(b), "opacity:1", EASE_OUT), (at(b) + 0.2, "opacity:0", None)]
+        return d.keyframes(f + [(C, "opacity:0", None)], C)
+
+    d.raw(f'<g class="tr" style="{sweep(d, C, x1 - x0, T0, T1)}">'
+          f'<line x1="{x0}" y1="{y0}" x2="{x0}" y2="{y1}" stroke="{{muted}}" stroke-width="1.2" stroke-opacity="0.55"/>')
+    for lat, colour, r in [(AZ, "muted", 5.5), (ARC, "ink", 6)]:
+        d.raw(f'<g style="{ride(lat)}"><circle cx="{x0}" cy="0" r="{r}" fill="{{{colour}}}" stroke="{{inset}}" stroke-width="2.5"/>'
+              f'<circle cx="{x0}" cy="0" r="{r}" fill="{{accent}}" stroke="{{inset}}" stroke-width="2.5" style="{glow_in_band(lat)}"/></g>')
+    d.raw("</g></g>")
+
+    # labels in the space the curves leave, each line 14 px clear of the nearest Arizona flank
     def az_hour(y):
-        """Morning hour at which Arizona's curve passes height y."""
         e = lo + (y1 - y) / (y1 - y0) * (hi - lo)
-        c = math.sin(math.radians(e)) / math.cos(math.radians(AZ))
-        return 12 - math.degrees(math.acos(c)) / 15
+        return 12 - math.degrees(math.acos(math.sin(math.radians(e)) / math.cos(math.radians(AZ)))) / 15
 
     for i, (s, fill) in enumerate([("Arizona", "body"), ("43 min at most", "muted")]):
         by = y0 + 22 + i * 22
-        d.text(X(az_hour(by)) - 14, by, s, "sans", 500, 18, fill, anchor="end")
+        right = X(az_hour(by)) - 14
+        if right - width(s, "sans", 500, 17) < VX + 16:
+            raise SystemExit(f"wayfinders: label {s!r} leaves the panel")
+        d.text(right, by, s, "sans", 500, 17, fill, anchor="end")
     peak = Y(sun_elevation(ARC, 12))
     for i, (s, fill) in enumerate([("High Arctic", "ink"), ("hours a day", "muted")]):
         by = peak - 40 + i * 22
-        if X(12) - width(s, "sans", 500, 18) / 2 < X(az_hour(by)) + 14:
+        if X(12) - width(s, "sans", 500, 17) / 2 < X(az_hour(by)) + 14:
             raise SystemExit(f"wayfinders: label {s!r} touches the Arizona curve")
-        d.text(X(12), by, s, "sans", 500, 18, fill, anchor="middle")
-    for i, (a, b) in enumerate(in_band(ARC)):
-        comet(d, curve(ARC, a, b, 0.02), t + 0.15 + i * 1.2, 1.1, RELAY, tail=30)
+        d.text(X(12), by, s, "sans", 500, 17, fill, anchor="middle")
 
 
-def diagram_vesper(d, t):
-    """A light curve with two transits: found events give the period; stars with none get the full search."""
-    x0, x1 = IX + 32, IX + IW - 32
-    base, depth = IY + 70, 40
-    dips = [IX + 168, IX + 402]
+def visual_vesper(d):
+    """Two stars, one scan. Where single transits show up, their spacing gives the period; a star with
+    none is the only one sent to the full search."""
+    C = 8.5
+    x0, x1 = VX + VP, VX + VW - VP
+    tags = ["Period from spacing", "Full TLS search"]
+    tw = max(width(t, "sans", 500, 17) for t in tags) + 36
+    tx = x1 - tw
+    xa, xb = x0, tx - 52
+    rows = [("Star with two single transits", VY + 92, True), ("Star with none", VY + 248, False)]
     jit = [0.0, 2.2, -1.6, 1.1, -2.4, 0.7, 1.9, -0.9, -1.8, 2.6, -0.3, 1.4, -2.1, 0.4, 2.0, -1.2]
-    pts = []
-    for k, x in enumerate(range(x0, x1 + 1, 7)):
-        dip = 0.0
-        for c in dips:
-            u = abs(x - c)
-            dip = max(dip, depth if u <= 10 else (depth * (1 - (u - 10) / 8) if u < 18 else 0))
-        pts.append((x, base + dip + jit[k % len(jit)]))
-    for x, y in pts:
-        d.raw(f'<circle cx="{x}" cy="{y:.1f}" r="2.1" fill="{{muted}}" fill-opacity="0.75"/>')
-    model = "M" + " L".join(f"{x:.1f} {base + max([depth if abs(x-c) <= 10 else (depth*(1-(abs(x-c)-10)/8) if abs(x-c) < 18 else 0) for c in dips]):.1f}"
-                            for x in range(x0, x1 + 1, 2))
-    d.raw(f'<path d="{model}" fill="none" stroke="{{ink}}" stroke-width="1.6" stroke-opacity="0.55"/>')
-    for c in dips:
-        d.raw(f'<rect x="{c-22}" y="{base-16}" width="44" height="{depth+32}" rx="10" fill="{{accent}}" fill-opacity="{{band_op}}" stroke="{{accent}}" stroke-width="1.4"/>')
-    by = base + depth + 44
-    d.raw(f'<path d="M{dips[0]} {by-8} v8 H{dips[1]} v-8" fill="none" stroke="{{muted}}" stroke-width="1.4" stroke-linejoin="round"/>')
-    d.text((dips[0] + dips[1]) / 2, by + 26, "Period from the spacing", "sans", 500, 18, "body", anchor="middle")
-    # routing: evidence first, the full search only where none is found
-    rows = [("Transits found", "Period confirmed", True), ("None found", "Full TLS search", False)]
-    aw = max(width(r[0], "sans", 500, 18) for r in rows) + 56
-    bw = max(width(r[1], "sans", 500, 18) for r in rows) + 40
-    gap = 64
-    rx0 = (IX + IX + IW) / 2 - (aw + gap + bw) / 2
-    ys = [IY + IH - 104, IY + IH - 46]
-    for y, (a, b, hit) in zip(ys, rows):
-        pill(d, rx0, y - 21, aw, 42)
-        d.raw(f'<circle cx="{rx0+22}" cy="{y}" r="5" fill="{{{"accent" if hit else "miss"}}}"/>')
-        d.text(rx0 + 38, y + 6, a, "sans", 500, 18, "body")
-        wire(d, f"M{rx0+aw} {y} H{rx0+aw+gap}")
-        d.raw(f'<path d="M{rx0+aw+gap-7} {y-5} l6 5 l-6 5" fill="none" stroke="{{line}}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>')
-        if hit:
-            pill(d, rx0 + aw + gap, y - 21, bw, 42, fill="core", stroke="core")
-            d.text(rx0 + aw + gap + bw / 2, y + 6, b, "sans", 600, 18, "core_ink", anchor="middle")
+    depth = 30
+    dips = [xa + (xb - xa) * 0.27, xa + (xb - xa) * 0.77]
+    T0, T1 = 0.7, 3.9
+    at = lambda x: T0 + (T1 - T0) * (x - xa) / (xb - xa)
+    reset = C - 0.8
+    hline(d, x0, x1, VY + 184)
+    for k, (label, yc, transits) in enumerate(rows):
+        d.text(x0, yc - 34, label, "sans", 500, 17, "body")
+        base = yc - 6
+        def flux(x):
+            if not transits:
+                return 0.0
+            u = min(abs(x - c) for c in dips)
+            return depth if u <= 7 else (depth * (1 - (u - 7) / 6) if u < 13 else 0.0)
+        for j, x in enumerate(range(int(xa), int(xb) + 1, 5)):
+            d.raw(f'<circle cx="{x}" cy="{base + flux(x) + jit[(j + 5 * k) % len(jit)] * 0.8:.1f}" r="1.9" fill="{{muted}}" fill-opacity="0.8"/>')
+        model = "M" + " L".join(f"{x:.1f} {base + flux(x):.1f}" for x in range(int(xa), int(xb) + 1))
+        d.raw(f'<path d="{model}" fill="none" stroke="{{ink}}" stroke-width="1.4" stroke-opacity="0.5" stroke-linejoin="round"/>')
+        # the step it is routed to
+        lit = at(dips[1]) + 0.55 if transits else T1 + 0.15
+        dim = d.keyframes([(0, "opacity:0.3", None), (lit, "opacity:0.3", EASE_OUT), (lit + 0.35, "opacity:1", None),
+                           (reset, "opacity:1", EASE_OUT), (reset + 0.4, "opacity:0.3", None), (C, "opacity:0.3", None)], C)
+        d.raw(f'<g style="{dim}">')
+        wire(d, f"M{xb+14} {yc} H{tx-12}", "line", 1.5)
+        d.raw(f'<path d="M{tx-18} {yc-5} l6 5 l-6 5" fill="none" stroke="{{line}}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>')
+        if transits:
+            pill(d, tx, yc - 21, tw, 42, fill="core", stroke="core")
+            d.text(tx + tw / 2, yc + 6, tags[0], "sans", 600, 17, "core_ink", anchor="middle")
         else:
-            pill(d, rx0 + aw + gap, y - 21, bw, 42)
-            d.text(rx0 + aw + gap + bw / 2, y + 6, b, "sans", 500, 18, "muted", anchor="middle")
-    scan = "M" + " L".join(f"{x:.1f} {y:.1f}" for x, y in pts)
-    comet(d, scan, t + 0.1, 1.7, RELAY, tail=12)
-    for c in dips:
-        flash(d, outline(c - 22, base - 16, 44, depth + 32, 10), t + 0.1 + 1.7 * (c - x0) / (x1 - x0), RELAY)
-    comet(d, f"M{rx0+aw} {ys[0]} H{rx0+aw+gap}", t + 1.85, 0.5, RELAY, tail=40)
-    flash(d, outline(rx0 + aw + gap, ys[0] - 21, bw, 42, 21), t + 2.3, RELAY)
+            pill(d, tx, yc - 21, tw, 42)
+            d.text(tx + tw / 2, yc + 6, tags[1], "sans", 500, 17, "muted", anchor="middle")
+        d.raw("</g>")
+        if transits:
+            for c in dips:
+                d.raw(f'<rect x="{c-17:.1f}" y="{base-10}" width="34" height="{depth+20}" rx="9" fill="{{accent}}" fill-opacity="{{band_op}}" '
+                      f'stroke="{{accent}}" stroke-width="1.4" class="sc" style="{appear(d, C, at(c), reset, POP0, POP1)}"/>')
+            by = base + depth + 24
+            grow = d.keyframes([(0, "transform:scaleX(0)", None), (at(dips[1]) + 0.1, "transform:scaleX(0)", EASE_IO),
+                                (at(dips[1]) + 0.6, "transform:scaleX(1)", None), (reset, "transform:scaleX(1);opacity:1", EASE_OUT),
+                                (reset + 0.4, "transform:scaleX(1);opacity:0", None), (C, "transform:scaleX(0);opacity:0", None)], C)
+            d.raw(f'<path d="M{dips[0]:.1f} {by-6} v6 H{dips[1]:.1f} v-6" fill="none" stroke="{{accent}}" stroke-width="1.6" '
+                  f'stroke-linejoin="round" stroke-linecap="round" class="sx" style="{grow}"/>')
+    # one scan across both stars
+    d.raw(f'<g class="tr" style="{sweep(d, C, xb - xa, T0, T1)}">')
+    for _, yc, _ in rows:
+        d.raw(f'<line x1="{xa}" y1="{yc-22}" x2="{xa}" y2="{yc+34}" stroke="{{accent}}" stroke-width="1.6" stroke-linecap="round"/>')
+    d.raw("</g>")
 
 
-def card(key, slot, label, status, title, pitch, number, metric, stack, diagram):
+def card(key, label, status, title, pitch, number, metric, stack, visual):
     d = Doc(key, CW, CH, label)
     panel(d)
-    d.raw(f'<circle cx="{CP+5}" cy="69.5" r="5" fill="{{{status[1]}}}"/>')
-    d.text(CP + 20, 76, status[0], "sans", 500, 19, "muted")
-    d.text(CP - 2, 134, title, "sans", 600, 46, "ink", -1.3)
-    para(d, CP, 182, pitch, 23, IX - CP - 32, lh=1.45, max_lines=2)
-    nw = width(number, "sans", 600, 58, -1.8)
-    d.text(CP - 2, 290, number, "sans", 600, 58, "ink", -1.8)
-    lx = CP + nw + 20
-    lines = balance(metric, "sans", 400, 19, IX - 48 - lx)
+    d.raw(f'<circle cx="{CP+5}" cy="55.5" r="5" fill="{{{status[1]}}}"/>')
+    d.text(CP + 18, 61.5, status[0], "sans", 500, 17, "muted")
+    d.text(CP - 2, 118, title, "sans", 600, 46, "ink", -1.3)
+    para(d, CP, 156, pitch, 22, VX - CP - 48, lh=1.42, max_lines=2)
+    # the proof, then the stack under a hairline, both on the bottom edge
+    nw = width(number, "sans", 600, 54, -1.6)
+    d.text(CP - 2, 304, number, "sans", 600, 54, "ink", -1.6)
+    lx = CP + nw + 18
+    lines = balance(metric, "sans", 400, 18, VX - 40 - lx)
     if len(lines) > 2:
         raise SystemExit(f"{key}: metric needs {len(lines)} lines: {metric!r}")
     for i, ln in enumerate(lines):
-        d.text(lx, (272 if len(lines) > 1 else 284) + i * 26, ln, "sans", 400, 19, "muted")
+        d.text(lx, 304 - (len(lines) - 1 - i) * 24, ln, "sans", 400, 18, "muted")
+    hline(d, CP, VX - 48, 328, "stroke")
     x = CP
     for name, word in stack:
-        d.icon(name, x, 330, 24)
-        d.text(x + 34, 349, word, "sans", 500, 19, "body")
-        x += 34 + width(word, "sans", 500, 19) + 28
-    inset(d, IX, IY, IW, IH)
-    diagram(d, 0.4 + slot * RELAY / 4)
+        d.icon(name, x, 350, 22)
+        d.text(x + 31, 367.5, word, "sans", 500, 18, "body")
+        x += 31 + width(word, "sans", 500, 18) + 22
+    if x - 22 > VX - 48:
+        raise SystemExit(f"{key}: the stack row runs into the visual")
+    visual_frame(d)
+    visual(d)
     return d
 
 
 def cards():
     return {
         "daedalus": card(
-            "dd", 0, "Daedalus, live demo. Turns your own study material into AI/ML interview questions and grades each answer claim "
-                     "by claim against its sources. Spearman 0.95 and Cohen's kappa 0.82 against hand grading on 75 answers.",
+            "dd", "Daedalus, live demo. Turns your own study material into AI/ML interview questions and grades each answer claim "
+                  "by claim against its sources. Spearman 0.95 and Cohen's kappa 0.82 against hand grading on 75 answers.",
             ("Live demo", "ok"), "Daedalus",
             "Turns study material into AI/ML interview questions and grades answers claim by claim.",
             "0.95", "Spearman vs hand grading on 75 answers (kappa 0.82)",
             [("fastapi", "FastAPI"), ("pydantic-icon", "Pydantic AI"), ("postgres", "pgvector"), ("nextjs", "Next.js")],
-            diagram_daedalus),
+            visual_daedalus),
         "tk-shield": card(
-            "tk", 1, "TK-Shield, shipped. Matches documented traditional knowledge against patent claims to catch bio-piracy and "
-                     "drafts a cited opposition. Ranked the right patent first in all three landmark cases, out of 16,292 US patents.",
+            "tk", "TK-Shield, shipped. Matches documented traditional knowledge against patent claims to catch bio-piracy and "
+                  "drafts a cited opposition. Ranked the right patent first in all three landmark cases, out of 16,292 US patents.",
             ("Shipped", "miss"), "TK-Shield",
             "Finds patents that claim documented traditional knowledge and drafts a cited opposition.",
             "3 / 3", "landmark cases ranked first among 16,292 US patents",
             [("fastapi", "FastAPI"), ("chroma", "ChromaDB"), ("ollama", "Ollama")],
-            diagram_tk),
+            visual_tk),
         "wayfinders": card(
-            "wf", 2, "Wayfinders Frontier, NASA Space Apps Challenge 2026, team lead, live. Finds where and when on Earth the Sun "
-                     "sits as low as at the lunar South Pole, for Artemis field tests. Ranks 14 Earth sites from ten years of "
-                     "hourly NASA data.",
+            "wf", "Wayfinders Frontier, NASA Space Apps Challenge 2026, team lead, live. Finds where and when on Earth the Sun "
+                  "sits as low as at the lunar South Pole, for Artemis field tests. Ranks 14 Earth sites from ten years of "
+                  "hourly NASA data.",
             ("NASA Space Apps 2026 · team lead", "ok"), "Wayfinders Frontier",
             "Finds where on Earth the Sun sits as low as at the lunar South Pole, for Artemis field tests.",
             "14", "Earth sites ranked by usable test days, from 10 years of hourly NASA data",
             [("python", "Python"), ("nextjs", "Next.js"), ("threejs", "three.js")],
-            diagram_wayfinders),
+            visual_wayfinders),
         "vesper": card(
-            "vp", 3, "VESPER, research. Exoplanet search on TESS light curves that finds single transits first and runs the full "
-                     "period search only where it finds none. Recall within 0.48 percentage points of a full TLS search on "
-                     "15,000 sealed injections.",
+            "vp", "VESPER, research. Exoplanet search on TESS light curves that finds single transits first and runs the full "
+                  "period search only where it finds none. Recall within 0.48 percentage points of a full TLS search on "
+                  "15,000 sealed injections.",
             ("Research", "accent"), "VESPER",
             "Exoplanet search that finds single transits first and runs the full search only where it must.",
             "0.48 pp", "recall gap to a full TLS search on 15,000 sealed injections",
             [("python", "Python"), ("numpy", "NumPy"), ("pytest", "pytest")],
-            diagram_vesper),
+            visual_vesper),
     }
 
 
